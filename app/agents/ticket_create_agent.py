@@ -1,11 +1,36 @@
+import re
+
 from app.models.state import AgentState
 from app.services.ticket_service import get_ticket_service
+
+
+# Generic, content-free phrases that just ask to open a ticket without
+# describing the actual problem (e.g. the old "Create Ticket" quick
+# action, or a user just saying "I need to create a support ticket").
+# These should never be used verbatim as the ticket summary/description.
+_GENERIC_TICKET_PHRASES = [
+    r"^i('d| would)? (need|want) (to )?(create|open|file|raise|submit|log) (an?|the)? ?(it |support )?ticket\.?$",
+    r"^(please )?(create|open|file|raise|submit|log) (an?|the)? ?(it |support )?ticket\.?$",
+    r"^i('ve| have) (got )?an? (issue|problem)\.?$",
+    r"^i need (it )?(help|support)\.?$",
+    r"^(can|could) you help me\.?$",
+    r"^something('s| is) (wrong|broken|not working)\.?$",
+    r"^i need (to )?(report|log) (an?|the)? (issue|problem)\.?$",
+]
+
+
+def _is_generic_ticket_request(text: str) -> bool:
+    normalized = text.strip().lower()
+    return any(re.match(pattern, normalized) for pattern in _GENERIC_TICKET_PHRASES)
 
 
 def ticket_create_agent(state: AgentState) -> AgentState:
     ticket = state.ticket
 
-    import re
+    # Set by the /chat endpoint's "ticket_description" follow-up flow:
+    # the user has just answered "what's the issue?", so this message
+    # IS the real description and should not be screened as generic.
+    description_provided = state.session.pop("_description_provided", False)
 
     # Extract email if present
     email_match = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', state.user_message)
@@ -22,9 +47,36 @@ def ticket_create_agent(state: AgentState) -> AgentState:
     # Cleanup spaces
     clean_message = " ".join(clean_message.split())
 
-    # Fallback
+    # If all we have is a generic "create a ticket" style phrase (or
+    # nothing at all, once any email is stripped out) and we don't
+    # already have a real description on file, ask the user what the
+    # actual issue is instead of using the trigger phrase as the summary.
+    if (
+        not description_provided
+        and not ticket.description
+        and (not clean_message or _is_generic_ticket_request(clean_message))
+    ):
+        state.answer = (
+            "Sure — could you briefly describe the issue you'd like to report? "
+            "That way I can include the right details in your ticket."
+        )
+
+        state.session["awaiting"] = "ticket_description"
+
+        state.session["ticket_draft"] = {
+            "email": ticket.email,
+            "summary": ticket.summary,
+            "description": ticket.description,
+            "category": ticket.category,
+            "priority": ticket.priority,
+        }
+
+        return state
+
+    # Fallback (shouldn't normally hit this now that the generic/empty
+    # case is handled above, but keep as a last-resort safety net)
     if not clean_message:
-        clean_message = "VPN Issue"
+        clean_message = "General IT Issue"
 
     # Title / Summary
     if not ticket.summary:

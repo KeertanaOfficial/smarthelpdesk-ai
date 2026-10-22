@@ -207,6 +207,16 @@ def change_password(req: ChangePasswordRequest, current_user: User = Depends(get
         db.close()
 
 
+@app.get("/auth/me")
+def read_current_user(current_user: User = Depends(get_current_user)):
+    """
+    Lets the UI silently restore a session from a saved bearer token
+    (e.g. a browser cookie) without re-prompting for username/password,
+    as long as that token is still valid/unexpired.
+    """
+    return {"username": current_user.username, "email": current_user.email}
+
+
 # ============================================================
 # Reset Session
 # ============================================================
@@ -285,6 +295,38 @@ def chat(req: ChatRequest, current_user: User = Depends(get_current_user)):
                 domain="it",
                 ticket=ticket,
             )
+
+            result = ticket_create_agent(state)
+
+        # ====================================================
+        # FLOW 1b: Waiting For Ticket Description
+        # ====================================================
+
+        elif awaiting == "ticket_description":
+
+            draft = session_data.get("ticket_draft", {})
+
+            ticket = TicketDraft(
+                email=draft.get("email"),
+                summary=None,
+                description=None,
+                category=draft.get("category", "IT"),
+                priority=draft.get("priority", "Medium"),
+                confirmed=False,
+            )
+
+            state = AgentState(
+                user_message=req.message,
+                session_id=session_id,
+                session=session_data,
+                intent="create_ticket",
+                domain="it",
+                ticket=ticket,
+            )
+
+            # This message IS the answer to "what's the issue?" -- never
+            # screen it as a generic trigger phrase.
+            state.session["_description_provided"] = True
 
             result = ticket_create_agent(state)
 

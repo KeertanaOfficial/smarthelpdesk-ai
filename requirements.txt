@@ -16,3 +16,4 @@ presidio_analyzer
 presidio_anonymizer
 spacy
 bcrypt
+extra-streamlit-components
