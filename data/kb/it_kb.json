@@ -4,7 +4,7 @@
     "domain": "it",
     "category": "Password",
     "question": "How do I reset my password?",
-    "answer": "Visit passwordreset.company.com and sign in with your corporate email. Verify your identity using MFA and create a new password with at least 12 characters, including uppercase letters, lowercase letters, numbers, and special characters. New passwords cannot match the previous 5 passwords."
+    "answer": "You can change your password yourself at any time: open the Account section in the sidebar, expand “Change Password,” and enter your current password plus a new one (at least 6 characters). You need to be logged in to do this, there's no separate reset portal."
   },
   {
     "id": "it_002",

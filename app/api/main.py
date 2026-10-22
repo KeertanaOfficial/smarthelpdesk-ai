@@ -73,18 +73,23 @@ workflow = build_graph(use_checkpointer=True)
 class ChatRequest(BaseModel):
     message: str
     session_id: Optional[str] = None
-    email: Optional[str] = None
     confirm: bool = False
 
 
 class RegisterRequest(BaseModel):
     username: str
+    email: str
     password: str
 
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 # ============================================================
@@ -135,25 +140,34 @@ def health():
 @app.post("/auth/register")
 def register(req: RegisterRequest):
     username = req.username.strip()
+    email = req.email.strip().lower()
 
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
     if len(req.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
 
     db = SessionLocal()
     try:
-        existing = db.query(User).filter(User.username == username).first()
+        existing = (
+            db.query(User)
+            .filter((User.username == username) | (User.email == email))
+            .first()
+        )
         if existing:
-            raise HTTPException(status_code=400, detail="Username already taken")
+            if existing.username == username:
+                raise HTTPException(status_code=400, detail="Username already taken")
+            raise HTTPException(status_code=400, detail="An account with that email already exists")
 
-        user = User(username=username, hashed_password=hash_password(req.password))
+        user = User(username=username, email=email, hashed_password=hash_password(req.password))
         db.add(user)
         db.commit()
         db.refresh(user)
 
         token = create_token_for_user(db, user.id)
-        return {"access_token": token, "username": user.username}
+        return {"access_token": token, "username": user.username, "email": user.email}
     finally:
         db.close()
 
@@ -168,7 +182,27 @@ def login(req: LoginRequest):
             raise HTTPException(status_code=401, detail="Invalid username or password")
 
         token = create_token_for_user(db, user.id)
-        return {"access_token": token, "username": user.username}
+        return {"access_token": token, "username": user.username, "email": user.email}
+    finally:
+        db.close()
+
+
+@app.post("/auth/change-password")
+def change_password(req: ChangePasswordRequest, current_user: User = Depends(get_current_user)):
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == current_user.id).first()
+
+        if not user or not verify_password(req.current_password, user.hashed_password):
+            raise HTTPException(status_code=401, detail="Current password is incorrect")
+
+        user.hashed_password = hash_password(req.new_password)
+        db.commit()
+
+        return {"status": "ok"}
     finally:
         db.close()
 
@@ -207,9 +241,11 @@ def chat(req: ChatRequest, current_user: User = Depends(get_current_user)):
 
         session_data = get_session(session_id)
 
-        # Persist sidebar email into memory
-        if req.email:
-            session_data["email"] = req.email
+        # The account's own email (captured at registration) is always
+        # the source of truth for ticket creation/status lookup, so
+        # ticket_create_agent and ticket_status_agent never need to ask
+        # for it conversationally.
+        session_data["email"] = current_user.email
 
         awaiting = session_data.get("awaiting")
 

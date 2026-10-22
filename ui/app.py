@@ -22,6 +22,7 @@ API_URL = f"{API_BASE_URL}/chat"
 RESET_BASE_URL = f"{API_BASE_URL}/session"
 LOGIN_URL = f"{API_BASE_URL}/auth/login"
 REGISTER_URL = f"{API_BASE_URL}/auth/register"
+CHANGE_PASSWORD_URL = f"{API_BASE_URL}/auth/change-password"
 
 st.set_page_config(
     page_title="SmartHelpDesk Copilot",
@@ -71,8 +72,8 @@ if "session_id" not in st.session_state:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "email" not in st.session_state:
-    st.session_state.email = ""
+if "auth_email" not in st.session_state:
+    st.session_state.auth_email = None
 
 if "pending_query" not in st.session_state:
     st.session_state.pending_query = None
@@ -120,6 +121,7 @@ if not st.session_state.access_token:
                         data = resp.json()
                         st.session_state.access_token = data["access_token"]
                         st.session_state.auth_username = data["username"]
+                        st.session_state.auth_email = data.get("email")
                         st.rerun()
                     else:
                         detail = resp.json().get("detail", "Login failed")
@@ -131,6 +133,7 @@ if not st.session_state.access_token:
             st.subheader("Create account")
             with st.form("register_form"):
                 reg_username = st.text_input("Choose a username", key="reg_username")
+                reg_email = st.text_input("Email", key="reg_email", placeholder="you@company.com")
                 reg_password = st.text_input("Choose a password", type="password", key="reg_password")
                 reg_submitted = st.form_submit_button("Create account", use_container_width=True)
 
@@ -138,13 +141,14 @@ if not st.session_state.access_token:
                 try:
                     resp = requests.post(
                         REGISTER_URL,
-                        json={"username": reg_username, "password": reg_password},
+                        json={"username": reg_username, "email": reg_email, "password": reg_password},
                         timeout=30,
                     )
                     if resp.status_code == 200:
                         data = resp.json()
                         st.session_state.access_token = data["access_token"]
                         st.session_state.auth_username = data["username"]
+                        st.session_state.auth_email = data.get("email")
                         st.rerun()
                     else:
                         detail = resp.json().get("detail", "Registration failed")
@@ -216,7 +220,6 @@ def call_api(message: str):
     payload = {
         "message": message,
         "session_id": st.session_state.session_id,
-        "email": st.session_state.email,
     }
 
     resp = requests.post(API_URL, json=payload, headers=_auth_headers(), timeout=120)
@@ -256,19 +259,42 @@ def trigger_prompt(prompt_text: str):
 # ============================================================
 
 with st.sidebar:
-    st.caption(f"Signed in as **{st.session_state.auth_username}**")
+    if st.session_state.auth_email:
+        st.caption(f"Signed in as **{st.session_state.auth_username}** ({st.session_state.auth_email})")
+    else:
+        st.caption(f"Signed in as **{st.session_state.auth_username}**")
 
     st.divider()
 
-    st.subheader("Your Email")
-    st.session_state.email = st.text_input(
-        "Used for ticket creation and status lookup",
-        value=st.session_state.email,
-        placeholder="you@company.com",
-    )
-    if st.button("Submit", use_container_width=True):
-        if not st.session_state.email:
-            st.warning("Please enter your email before submitting.")
+    with st.expander("🔑 Account — Change Password"):
+        with st.form("change_password_form"):
+            cp_current = st.text_input("Current password", type="password", key="cp_current")
+            cp_new = st.text_input("New password", type="password", key="cp_new")
+            cp_confirm = st.text_input("Confirm new password", type="password", key="cp_confirm")
+            cp_submitted = st.form_submit_button("Update Password", use_container_width=True)
+
+        if cp_submitted:
+            if not cp_current or not cp_new or not cp_confirm:
+                st.warning("Please fill in all three fields.")
+            elif cp_new != cp_confirm:
+                st.warning("New password and confirmation don't match.")
+            elif len(cp_new) < 6:
+                st.warning("New password must be at least 6 characters.")
+            else:
+                try:
+                    resp = requests.post(
+                        CHANGE_PASSWORD_URL,
+                        json={"current_password": cp_current, "new_password": cp_new},
+                        headers=_auth_headers(),
+                        timeout=30,
+                    )
+                    if resp.status_code == 200:
+                        st.success("Password updated.")
+                    else:
+                        detail = resp.json().get("detail", "Could not update password")
+                        st.error(detail)
+                except Exception as e:
+                    st.error(f"Could not reach the server: {e}")
 
     st.divider()
 
@@ -317,6 +343,7 @@ with header_logout_col:
     if st.button("Log out", use_container_width=True):
         st.session_state.access_token = None
         st.session_state.auth_username = None
+        st.session_state.auth_email = None
         st.session_state.messages = []
         st.rerun()
 st.caption(
