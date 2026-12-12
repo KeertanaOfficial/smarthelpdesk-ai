@@ -9,18 +9,18 @@ SmartHelpDesk AI is a **multi-agent helpdesk assistant** built on the principle:
 
 ### Router Agent
 - **Job:** Classify user intent (`kb_query`, `create_ticket`, `check_status`) + domain (`hr`, `it`)
-- **Tech:** LLM-based JSON classifier with regex fallback
-- **Confidence handling:** Routes to ticket creation if confidence is low
+- **Tech:** LLM-based JSON classifier
+- **Unclear messages:** Go to a fallback reply that asks the user to rephrase
 
 ### HR / IT RAG Agents
 - **Job:** Answer policy/procedure questions from KB
 - **Tech:** ChromaDB similarity search + grounded LLM response
-- **Escalation:** If `top_score < 0.5` OR `len(chunks) == 0` → escalate to ticket
+- **Escalation:** If the groundedness score is below 0.6, the answer is replaced with a suggestion to create a ticket
 
 ### Ticket Create Agent
 - **Job:** Collect email, summarize issue, get confirmation, call ticket API
 - **Tech:** State machine — gathers fields across turns
-- **Backend:** Pluggable (`mock`, `notion`, `jira`)
+- **Backend:** Pluggable (`db`, `mock`)
 
 ### Ticket Status Agent
 - **Job:** Fetch tickets by email, format response
@@ -48,8 +48,9 @@ class AgentState:
 ## Memory Architecture
 
 - Session ID generated per conversation
-- SQLite persists email, ticket draft, last 20 turns
-- In-flight ticket drafts survive across turns until confirmed
+- Email and ticket draft are kept in memory across turns until confirmed; a restart clears them
+- Earlier questions are not passed to the agents yet, so follow-up questions may not be understood
+- SQLite saves accounts, tickets and router decision logs
 
 ## Guardrail Layers
 
@@ -57,7 +58,7 @@ class AgentState:
 
 - Length check (2-2000 chars)
 - Prompt injection regex
-- Toxicity (better-profanity + keywords)
+- Restricted keywords (plus better-profanity, if installed)
 
 
 ### Output Guard (post-agent)
@@ -71,8 +72,7 @@ class AgentState:
 - Chunking: Q&A pairs kept as atomic units (no further splitting)
 - Embedding: text-embedding-3-small (1536 dim)
 - Storage: ChromaDB persistent collection per domain
-- Retrieval: Cosine similarity, k=4
-- Filtering: Optional metadata filter on category
+- Retrieval: Similarity search, k=4
 
 ## Evaluation
 
@@ -80,18 +80,18 @@ class AgentState:
 - Metrics:
 
     - System-level: pass rate, intent match, content match, escalation correctness
-    - RAGAS: faithfulness, answer relevancy, context precision
+    - RAGAS (optional, installed separately): faithfulness, answer relevancy, context precision
 
 
 Output: JSON + HTML report
 
 ## Deployment
 ```
-Local: docker compose up
-Production target: AWS ECS Fargate + ALB + ECR
-Secrets: AWS Secrets Manager
-Storage: S3 for KB versioning, eval reports
-Logs: CloudWatch
+Local: docker run (see README)
+Production: AWS EC2 (one instance), Docker, ECR, Caddy for HTTPS
+Secrets: environment file on the server
+Storage: Docker volume for SQLite and ChromaDB
+Possible next step: ECS Fargate + ALB, Secrets Manager, CloudWatch
 ```
 # 📂 PHASE 3: Missing Files
 
@@ -110,7 +110,7 @@ CHROMA_PERSIST_DIR=data/chroma
 ```
 ### Ticketing
 ```
-TICKET_BACKEND=mock
+TICKET_BACKEND=db
 # NOTION_API_KEY=
 # NOTION_DATABASE_ID=
 ```
