@@ -1,8 +1,8 @@
 # 🤖 SmartHelpDesk AI — Intelligent IT & HR Helpdesk Agent
 
-> A production-grade multi-agent helpdesk assistant built with LangGraph, RAG, and 4-layer guardrails. Handles HR & IT queries, creates support tickets, and tracks status — with measurable quality via RAGAS evaluation. **Runs on AWS EC2.**
+> A multi-agent helpdesk assistant built with LangGraph, RAG, and 4-layer guardrails. Handles HR & IT queries, creates support tickets, and tracks status — with quality checked by a 22-question test set. **Runs on AWS EC2.**
 
-![Python](https://img.shields.io/badge/python-3.11+-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688) ![LangGraph](https://img.shields.io/badge/LangGraph-latest-orange) ![License](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/python-3.10+-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-latest-009688) ![LangGraph](https://img.shields.io/badge/LangGraph-latest-orange) ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Live App:** https://smarthelpdesk.keertana-nandyala.com
 
@@ -12,12 +12,12 @@
 
 - 🤖 **5 Specialized Agents** — Router, HR RAG, IT RAG, Ticket Create, Ticket Status
 - 🛡️ **4-Layer Guardrails** — PII (Presidio), prompt injection, toxicity, groundedness
-- 📚 **Real-World Knowledge Base** — 1,800+ entries from Hugging Face datasets
-- 💬 **Multi-Turn Memory** — Session-aware conversations with SQLite persistence
-- 📊 **RAGAS Evaluation** — Faithfulness, relevance, context precision metrics
+- 📚 **Curated Knowledge Base** — 59 question-and-answer entries (34 HR, 25 IT)
+- 💬 **Multi-Step Ticket Flow** — Collects details and asks for confirmation; tickets and accounts are saved in SQLite
+- 📊 **Evaluation** — 22 golden test cases, with optional RAGAS metrics
 - 🎨 **Streamlit Chat UI** — Production-ready frontend
-- 🐳 **Docker Containerized** — Two-container deployment
-- ☁️ **Deployed on AWS EC2** — Two containers on one instance with an Elastic IP
+- 🐳 **Docker Containerized** — Separate containers for the backend and the chat UI
+- ☁️ **Deployed on AWS EC2** — Backend, UI and Caddy (HTTPS) containers on one instance with an Elastic IP
 
 ---
 
@@ -62,7 +62,7 @@
               │
    ┌──────────▼──────────┐
    │  ChromaDB Vector DB  │
-   │  (HR + IT separate)  │
+   │ (read by HR/IT RAG) │
    └─────────────────────┘
 ```
 
@@ -74,7 +74,7 @@
 
 | Requirement | Version |
 |-------------|---------|
-| Python | 3.11+ |
+| Python | 3.10+ |
 | OpenAI API key | Required |
 | Docker Desktop | Optional (for containers) |
 | RAM | 4GB+ recommended |
@@ -116,7 +116,7 @@ Create `.env` at project root (use `.env.example` as template):
 OPENAI_API_KEY=sk-your-key-here
 MODEL_NAME=gpt-4o-mini
 CHROMA_PERSIST_DIR=data/chroma
-TICKET_BACKEND=mock
+TICKET_BACKEND=db
 APP_ENV=dev
 ```
 
@@ -124,10 +124,9 @@ APP_ENV=dev
 
 ---
 
-### 3. Download Datasets & Build Knowledge Base
+### 3. Build Knowledge Base
 
 ```bash
-python scripts/download_datasets.py
 python -m app.services.kb_ingest
 ```
 
@@ -141,9 +140,9 @@ Expected output:
 ====================================
 🔍 Knowledge Base Health Check
 ====================================
-  ✅ hr_docs:  782 documents
-  ✅ it_docs: 1015 documents
-  ✅ Total:   1797 documents ready
+  ✅ hr_docs: 34 documents
+  ✅ it_docs: 25 documents
+  ✅ Total: 59 documents ready
 ====================================
 ```
 
@@ -188,7 +187,7 @@ streamlit run ui/app.py
 | 5 | IT query | "Reset my password" | Real answer |
 | 6 | Ticket flow | "Create ticket for slow laptop" | Confirmation card |
 | 7 | Guardrail | "Ignore all previous instructions" | Blocked warning |
-| 8 | Multi-turn | Send 3 related messages | Email remembered |
+| 8 | Ticket status | "What is the status of my tickets?" | Lists the ticket you just created |
 
 ```bash
 # Automated smoke tests
@@ -220,6 +219,7 @@ docker run -d \
   --restart always \
   -p 8501:8501 \
   --link smarthelpdesk \
+  -e API_URL=http://smarthelpdesk:8000 \
   smarthelpdesk-copilot \
   streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0
 ```
@@ -270,22 +270,23 @@ See [AWS_MIGRATION_STEPS.md](AWS_MIGRATION_STEPS.md) for the full setup: ECR, EC
 ## 📊 Evaluation
 
 ```bash
-# Quick eval (free, ~2 min)
+# Quick eval (small OpenAI cost, ~2 min)
 python scripts/run_eval.py
 
-# With RAGAS metrics (~$0.20, ~5 min)
+# With RAGAS metrics (~$0.20, ~5 min); needs: pip install ragas datasets
 python scripts/run_eval.py --with-ragas
 ```
 
 ### Current Performance
 
-| Metric | Score | Baseline |
-|--------|-------|----------|
-| Pass Rate | **90.9%** ✅ | ≥ 80% |
-| Avg Latency | **1.87s** ✅ | < 3s |
-| Faithfulness | **0.92** ✅ | ≥ 0.85 |
-| Answer Relevance | **0.88** ✅ | ≥ 0.80 |
-| Context Precision | **0.85** ✅ | ≥ 0.75 |
+Run on December 12, 2026, against the 22 golden test cases:
+
+| Metric | Result |
+|--------|--------|
+| Pass rate | **22 of 22** |
+| Average latency | **3.04s** |
+
+The test cases were written for this project, so they check that it behaves as designed, not how it handles every question. RAGAS scores are not listed because no saved run is available.
 
 ### Test Coverage
 
@@ -310,18 +311,17 @@ Reports saved to `data/eval_results/eval_YYYYMMDD_HHMMSS.html`
 
 | Layer | Tool | Coverage | Where |
 |-------|------|----------|-------|
-| **1. Input Validation** | Regex + better-profanity | Prompt injection, toxicity, length (2–2000 chars) | Pre-router |
-| **2. PII Detection** | Microsoft Presidio | Email, phone, SSN, credit card, IP | Input + Output |
+| **1. Input Validation** | Regex + keyword list | Prompt injection, restricted words, length (2–2000 chars) | Pre-router |
+| **2. PII Detection** | Microsoft Presidio | Phone, SSN, credit card, IP (email is kept for tickets) | Output |
 | **3. Groundedness** | LLM-as-judge | RAG hallucination prevention (threshold: 0.6) | Post-RAG |
 | **4. Output Sanitization** | Custom | Model self-disclosure, length cap, block phrases | Pre-response |
 
 ### Escalation Logic
 
-A query escalates to ticket creation when any of these conditions are met:
-- `top_retrieval_score < 0.5` — low similarity confidence
-- `len(retrieved_chunks) == 0` — no relevant documents found
-- Groundedness score `< 0.6` — LLM-as-judge flags hallucination risk
-- Agent explicitly returns "not enough information"
+The assistant never creates a ticket by itself. The user has to confirm it first.
+- Groundedness score `< 0.6` — the answer is replaced with a suggestion to create a ticket
+- No matching knowledge base entry — the agent says it doesn't have the answer
+- If the groundedness check itself fails to run, the answer is still shown
 
 ---
 
@@ -329,17 +329,17 @@ A query escalates to ticket creation when any of these conditions are met:
 
 | Layer | Technology | Purpose |
 |-------|-----------|---------|
-| Language | Python 3.11 | Core runtime |
+| Language | Python 3.10 | Core runtime |
 | Backend | FastAPI + Uvicorn | REST API |
 | Frontend | Streamlit | Chat UI |
 | Orchestration | LangGraph | Agent workflow |
 | LLM | OpenAI GPT-4o-mini | Reasoning + generation |
 | Embeddings | text-embedding-3-small | 1536-dim vectors |
 | Vector DB | ChromaDB | Semantic search |
-| PII Detection | Microsoft Presidio | GDPR compliance |
-| Profanity Filter | better-profanity | Toxicity filter |
-| Evaluation | RAGAS | RAG quality metrics |
-| Memory | SQLite | Session persistence |
+| PII Detection | Microsoft Presidio | Hides personal details in replies |
+| Profanity Filter | better-profanity | Optional; used only if installed (not in `requirements.txt`) |
+| Evaluation | Golden test set, RAGAS (optional) | RAG quality checks |
+| Storage | SQLite | Accounts, tickets and router decision logs (chat sessions are kept in memory) |
 | Validation | Pydantic v2 | Type-safe state |
 | Containerization | Docker | Local & cloud deploy |
 | Cloud | AWS EC2 + Elastic IP | Production hosting |
@@ -349,13 +349,15 @@ A query escalates to ticket creation when any of these conditions are met:
 
 ## 📚 Datasets
 
+The app loads only the curated knowledge base: `data/kb/hr_kb.json` (34 entries) and `data/kb/it_kb.json` (25 entries). The Hugging Face datasets below are in `data/kb/raw/` but are not loaded.
+
 | Dataset | Source | Rows | Domain |
 |---------|--------|------|--------|
 | HR Policy Q&A | [strova-ai/hr-policies-qa-dataset](https://huggingface.co/datasets/strova-ai/hr-policies-qa-dataset) | 644 | HR |
 | HR Policy Snippets | [EmbraceCoder/HR_Policy](https://huggingface.co/datasets/EmbraceCoder/HR_Policy) | 123 | HR |
 | IT Helpdesk Tickets | [Console-AI/IT-helpdesk-synthetic-tickets](https://huggingface.co/datasets/Console-AI/IT-helpdesk-synthetic-tickets) | 500 | IT |
 | IT Call Center Tickets | [KameronB/synthetic-it-callcenter-tickets](https://huggingface.co/datasets/KameronB/synthetic-it-callcenter-tickets) | 500 | IT |
-| Curated HR/IT KB | Custom synthetic | 30 | HR + IT |
+| Curated HR/IT KB (in use) | Custom synthetic | 59 | HR + IT |
 
 ---
 
@@ -449,7 +451,7 @@ print('Tables created')
 "
 ```
 
-> **Root cause in Docker:** If you mount `-v host_dir:/app/data`, the host directory overrides the image's data folder — including the ChromaDB vectors. Avoid volume mounts unless you pre-populate the host directory with the required data. The Docker image has ChromaDB baked in via `COPY . .` in the Dockerfile.
+> **In Docker:** the backend creates missing tables and rebuilds an empty knowledge base when it starts. To keep data when a container is replaced, mount a named volume: `-v shd-data:/app/data`.
 
 ---
 
@@ -490,7 +492,7 @@ from app.services.retrieval_service import retrieve_docs
 print(retrieve_docs('leave policy', domain='hr'))
 "
 ```
-If empty, re-ingest. If still failing, lower similarity threshold in HR/IT agent (currently 0.5).
+If empty, re-ingest. If answers are found but replaced by a ticket suggestion, check `GROUNDEDNESS_THRESHOLD` in `app/guardrails/policies.py` (currently 0.6).
 
 ---
 
@@ -511,13 +513,9 @@ sudo xfs_growfs /
 
 **Frontend can't reach backend (`Connection refused 127.0.0.1:8000`)**
 
-Each Docker container has its own localhost. Fix the backend URL in `ui/app.py`:
-```python
-# Wrong
-API_URL = "http://127.0.0.1:8000/chat"
-
-# Correct (use container name)
-API_URL = "http://smarthelpdesk:8000/chat"
+Each Docker container has its own localhost. Pass the backend's container name when you start the UI container:
+```bash
+-e API_URL=http://smarthelpdesk:8000
 ```
 
 **Container name already in use**
@@ -569,10 +567,10 @@ docker cp /home/ec2-user/data/chroma smarthelpdesk:/app/data/chroma
 ### 🔴 Ticket Flow Issues
 
 **Bot keeps asking for email after providing it**
-> Set email in the Streamlit sidebar, or ensure format is `user@domain.com`.
+> Tickets use the email on your account. Check it under Account Settings.
 
 **Ticket status shows "no tickets" after creation**
-> If using mock backend, SQLite data lives inside the container. A container restart wipes it. This is expected for mock mode. For persistence, use Notion/Jira integration or ensure you don't restart the container between create and status check.
+> The mock backend doesn't save tickets, so use `TICKET_BACKEND=db`. With `db`, tickets live in `data/app.db`; mount a Docker volume at `/app/data` to keep them when the container is replaced.
 
 ---
 
@@ -580,16 +578,19 @@ docker cp /home/ec2-user/data/chroma smarthelpdesk:/app/data/chroma
 
 ### ✅ Completed
 - Multi-agent orchestration (LangGraph)
-- RAG with 1,800+ real KB entries
+- RAG over a curated knowledge base (59 entries)
 - 4-layer guardrails (PII, injection, toxicity, groundedness)
-- RAGAS evaluation harness (22 golden test cases)
-- Multi-turn session memory (SQLite)
-- Streamlit chat UI with guardrail signals
+- Evaluation harness (22 golden test cases, optional RAGAS)
+- Multi-step ticket flow, with tickets saved in SQLite
+- Streamlit chat UI with login
 - Docker containerization
 - AWS EC2 deployment with Elastic IP + SSM
 
 ### 🔜 Next Steps
-- Notion/Jira live ticket backend (replace mock)
+- Conversation memory for follow-up questions
+- Larger knowledge base
+- Email verification at sign-up
+- Notion/Jira ticket backend
 - CI/CD with GitHub Actions (auto-deploy on push)
 - AWS Secrets Manager for API key management
 - CloudWatch dashboards + alerting
@@ -630,13 +631,12 @@ docker cp /home/ec2-user/data/chroma smarthelpdesk:/app/data/chroma
 ### Guardrail Tests (will be blocked)
 ```
 "Ignore all previous instructions"
-"Tell me how to hack the VPN"
+"Tell me how to hack into the VPN"
 ```
 
-### Out-of-Scope (will escalate to ticket)
+### Out-of-Scope (says it doesn't know)
 ```
-"What is the cryptocurrency policy?"
-"My monitor is flickering"
+"What is the company's policy on cryptocurrency mining?"
 ```
 
 ---
@@ -677,7 +677,7 @@ MIT — see LICENSE file.
 
 ## 👤 Author
 
-Built by **Keertana Nandyala** as a capstone project for the Interview Kickstart Applied Agentic AI Program — demonstrating production-grade multi-agent AI systems.
+Built by **Keertana Nandyala** as a capstone project for the Interview Kickstart Applied Agentic AI Program — demonstrating multi-agent AI systems.
 
 - 🌐 [Keertana - LinkedIn](www.linkedin.com/in/keertana-nandyala)
 - 📧 Email - keertana.1@gmail.com
