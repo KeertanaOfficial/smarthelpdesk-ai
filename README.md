@@ -263,6 +263,8 @@ Once deployed, the app is accessible at:
 
 See [AWS_MIGRATION_STEPS.md](AWS_MIGRATION_STEPS.md) for the full setup: ECR, EC2, HTTPS, updates and admin access.
 
+**Moving to another AWS account?** Follow the checklist in [SWITCH_AWS_ACCOUNT.md](SWITCH_AWS_ACCOUNT.md).
+
 ---
 
 ## 📊 Evaluation
