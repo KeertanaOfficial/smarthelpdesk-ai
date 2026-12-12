@@ -1,5 +1,7 @@
 # SmartHelpDesk AI — Deployment Guide & Troubleshooting Reference
 
+> **Older setup.** For the current deployment (ECR, HTTPS, saved data), follow [AWS_MIGRATION_STEPS.md](AWS_MIGRATION_STEPS.md). Part 2 here is still useful for troubleshooting.
+
 ---
 
 ## PART 1: Complete Deployment Guide (From Scratch)
@@ -78,7 +80,7 @@ docker push YOUR_DOCKERHUB_USERNAME/smarthelpdesk-copilot:latest
 1. Go to **EC2 → Launch Instance**
 2. Name: `smarthelpdesk-ai`
 3. AMI: **Amazon Linux 2023**
-4. Instance type: **t2.medium** (recommended — 4GB RAM needed for two containers)
+4. Instance type: **m7i-flex.large** (8GB) or **c7i-flex.large** (4GB) if marked free tier eligible, otherwise t2.medium (4GB) — two containers need at least 4GB RAM
 5. Key pair: Create new → Download `.pem` file → **save it securely**
 6. Security group: Allow inbound rules:
    - SSH: Port 22, Source: My IP (or 0.0.0.0/0 for dev)
@@ -286,7 +288,7 @@ docker push YOUR_USERNAME/smarthelpdesk-copilot:latest
 2. Increase size to **30GB**
 3. SSH into instance and extend filesystem:
 ```bash
-sudo growpart /dev/xvda 1
+sudo growpart /dev/xvda 1   # on m7i-flex/c7i-flex: sudo growpart /dev/nvme0n1 1
 sudo xfs_growfs /
 df -h  # Verify new size
 ```
@@ -356,7 +358,7 @@ print('Done')
 **Solution:** Upgrade instance type:
 1. Stop the instance
 2. **Actions → Instance Settings → Change Instance Type**
-3. Select **t2.medium** (4GB RAM)
+3. Select an instance type with at least 4GB RAM (see Section 3.1)
 4. Start the instance
 
 ---
@@ -419,7 +421,7 @@ curl http://localhost:8000/health
 Internet
     │
     ▼
-Elastic IP (23.21.203.201)
+Elastic IP (YOUR_ELASTIC_IP)
     │
     ├── Port 8501 → smarthelpdesk-ui container (Streamlit)
     │                    │

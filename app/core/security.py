@@ -9,11 +9,12 @@ to manage, and tokens can be revoked by just deleting the row.
 Tokens expire after TOKEN_TTL_DAYS and the client must log in again.
 """
 
+import os
 import secrets
 from datetime import datetime, timedelta
 
 import bcrypt
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 
 from app.db.db import SessionLocal
 from app.db.models import User, AuthToken
@@ -83,3 +84,19 @@ def get_current_user(authorization: str = Header(None)) -> User:
         return user
     finally:
         db.close()
+
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """
+    Like get_current_user, but only for usernames listed in ADMIN_USERNAMES
+    (comma-separated, exact match). Nobody is an admin when it is unset.
+    Register the account before listing it, because sign-up is open to anyone.
+    """
+    admins = {
+        name.strip()
+        for name in os.getenv("ADMIN_USERNAMES", "").split(",")
+        if name.strip()
+    }
+    if current_user.username not in admins:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user

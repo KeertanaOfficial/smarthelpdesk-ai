@@ -34,6 +34,7 @@ from app.core.security import (
     verify_password,
     create_token_for_user,
     get_current_user,
+    require_admin,
 )
 
 # ============================================================
@@ -444,7 +445,7 @@ from app.db.models import Ticket, Conversation, DecisionLog
 
 
 @app.get("/admin/summary")
-def admin_summary(current_user: User = Depends(get_current_user)):
+def admin_summary(current_user: User = Depends(require_admin)):
     db = SessionLocal()
 
     try:
@@ -459,7 +460,7 @@ def admin_summary(current_user: User = Depends(get_current_user)):
 
 
 @app.get("/admin/tickets")
-def admin_tickets(current_user: User = Depends(get_current_user)):
+def admin_tickets(current_user: User = Depends(require_admin)):
     db = SessionLocal()
 
     try:
@@ -487,7 +488,7 @@ def admin_tickets(current_user: User = Depends(get_current_user)):
 
 
 @app.get("/admin/conversations")
-def admin_conversations(current_user: User = Depends(get_current_user)):
+def admin_conversations(current_user: User = Depends(require_admin)):
     db = SessionLocal()
 
     try:
@@ -513,7 +514,7 @@ def admin_conversations(current_user: User = Depends(get_current_user)):
 
 
 @app.get("/admin/decisions")
-def admin_decisions(current_user: User = Depends(get_current_user)):
+def admin_decisions(current_user: User = Depends(require_admin)):
     db = SessionLocal()
 
     try:
