@@ -7,8 +7,11 @@ python -m streamlit run ui/app.py
 
 import os
 import uuid
+from datetime import datetime, timedelta
+
 import requests
 import streamlit as st
+import extra_streamlit_components as stx
 
 # ============================================================
 # CONFIG
@@ -22,6 +25,7 @@ API_URL = f"{API_BASE_URL}/chat"
 RESET_BASE_URL = f"{API_BASE_URL}/session"
 LOGIN_URL = f"{API_BASE_URL}/auth/login"
 REGISTER_URL = f"{API_BASE_URL}/auth/register"
+CHANGE_PASSWORD_URL = f"{API_BASE_URL}/auth/change-password"
 
 st.set_page_config(
     page_title="SmartHelpDesk Copilot",
@@ -71,8 +75,8 @@ if "session_id" not in st.session_state:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "email" not in st.session_state:
-    st.session_state.email = ""
+if "auth_email" not in st.session_state:
+    st.session_state.auth_email = None
 
 if "pending_query" not in st.session_state:
     st.session_state.pending_query = None
@@ -82,6 +86,40 @@ if "access_token" not in st.session_state:
 
 if "auth_username" not in st.session_state:
     st.session_state.auth_username = None
+
+# ============================================================
+# PERSISTENT LOGIN ("Remember me")
+# ============================================================
+# A browser cookie holding the bearer token, so a user who already
+# created an account doesn't have to log in again every time they
+# come back -- as long as the (server-side, 7-day) token is still
+# valid. The cookie itself is set/cleared on login/register/logout
+# below.
+
+COOKIE_NAME = "smarthelpdesk_token"
+cookie_manager = stx.CookieManager(key="cookie_manager")
+
+if not st.session_state.access_token:
+    saved_token = cookie_manager.get(cookie=COOKIE_NAME)
+    if saved_token:
+        try:
+            resp = requests.get(
+                f"{API_BASE_URL}/auth/me",
+                headers={"Authorization": f"Bearer {saved_token}"},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                st.session_state.access_token = saved_token
+                st.session_state.auth_username = data["username"]
+                st.session_state.auth_email = data.get("email")
+                st.rerun()
+            else:
+                # Expired/invalid -- stop carrying around a dead cookie.
+                cookie_manager.delete(COOKIE_NAME, key="delete_stale_cookie")
+        except Exception:
+            # Backend unreachable -- fall through to the normal login screen.
+            pass
 
 # ============================================================
 # LOGIN / REGISTER GATE
@@ -120,6 +158,13 @@ if not st.session_state.access_token:
                         data = resp.json()
                         st.session_state.access_token = data["access_token"]
                         st.session_state.auth_username = data["username"]
+                        st.session_state.auth_email = data.get("email")
+                        cookie_manager.set(
+                            COOKIE_NAME,
+                            data["access_token"],
+                            expires_at=datetime.now() + timedelta(days=7),
+                            key="set_cookie_login",
+                        )
                         st.rerun()
                     else:
                         detail = resp.json().get("detail", "Login failed")
@@ -131,6 +176,7 @@ if not st.session_state.access_token:
             st.subheader("Create account")
             with st.form("register_form"):
                 reg_username = st.text_input("Choose a username", key="reg_username")
+                reg_email = st.text_input("Email", key="reg_email", placeholder="you@company.com")
                 reg_password = st.text_input("Choose a password", type="password", key="reg_password")
                 reg_submitted = st.form_submit_button("Create account", use_container_width=True)
 
@@ -138,13 +184,20 @@ if not st.session_state.access_token:
                 try:
                     resp = requests.post(
                         REGISTER_URL,
-                        json={"username": reg_username, "password": reg_password},
+                        json={"username": reg_username, "email": reg_email, "password": reg_password},
                         timeout=30,
                     )
                     if resp.status_code == 200:
                         data = resp.json()
                         st.session_state.access_token = data["access_token"]
                         st.session_state.auth_username = data["username"]
+                        st.session_state.auth_email = data.get("email")
+                        cookie_manager.set(
+                            COOKIE_NAME,
+                            data["access_token"],
+                            expires_at=datetime.now() + timedelta(days=7),
+                            key="set_cookie_register",
+                        )
                         st.rerun()
                     else:
                         detail = resp.json().get("detail", "Registration failed")
@@ -216,7 +269,6 @@ def call_api(message: str):
     payload = {
         "message": message,
         "session_id": st.session_state.session_id,
-        "email": st.session_state.email,
     }
 
     resp = requests.post(API_URL, json=payload, headers=_auth_headers(), timeout=120)
@@ -256,19 +308,41 @@ def trigger_prompt(prompt_text: str):
 # ============================================================
 
 with st.sidebar:
-    st.caption(f"Signed in as **{st.session_state.auth_username}**")
+    with st.expander(f"👤 {st.session_state.auth_username} — Account Settings", expanded=False):
+        if st.session_state.auth_email:
+            st.caption(f"Signed in as **{st.session_state.auth_username}** ({st.session_state.auth_email})")
+        else:
+            st.caption(f"Signed in as **{st.session_state.auth_username}**")
 
-    st.divider()
+        st.markdown("**Change Password**")
+        with st.form("change_password_form"):
+            cp_current = st.text_input("Current password", type="password", key="cp_current")
+            cp_new = st.text_input("New password", type="password", key="cp_new")
+            cp_confirm = st.text_input("Confirm new password", type="password", key="cp_confirm")
+            cp_submitted = st.form_submit_button("Update Password", use_container_width=True)
 
-    st.subheader("Your Email")
-    st.session_state.email = st.text_input(
-        "Used for ticket creation and status lookup",
-        value=st.session_state.email,
-        placeholder="you@company.com",
-    )
-    if st.button("Submit", use_container_width=True):
-        if not st.session_state.email:
-            st.warning("Please enter your email before submitting.")
+        if cp_submitted:
+            if not cp_current or not cp_new or not cp_confirm:
+                st.warning("Please fill in all three fields.")
+            elif cp_new != cp_confirm:
+                st.warning("New password and confirmation don't match.")
+            elif len(cp_new) < 6:
+                st.warning("New password must be at least 6 characters.")
+            else:
+                try:
+                    resp = requests.post(
+                        CHANGE_PASSWORD_URL,
+                        json={"current_password": cp_current, "new_password": cp_new},
+                        headers=_auth_headers(),
+                        timeout=30,
+                    )
+                    if resp.status_code == 200:
+                        st.success("Password updated.")
+                    else:
+                        detail = resp.json().get("detail", "Could not update password")
+                        st.error(detail)
+                except Exception as e:
+                    st.error(f"Could not reach the server: {e}")
 
     st.divider()
 
@@ -280,19 +354,6 @@ with st.sidebar:
             for q in questions:
                 if st.button(q, key=f"btn_{category}_{q}", use_container_width=True):
                     trigger_prompt(q)
-
-    st.divider()
-
-    st.markdown('<div class="quick-actions-header">⚡ Quick Actions</div>', unsafe_allow_html=True)
-    qa_col1, qa_col2 = st.columns(2)
-
-    with qa_col1:
-        if st.button("🔑 Reset Password", use_container_width=True):
-            trigger_prompt("How do I reset my password?")
-
-    with qa_col2:
-        if st.button("🎫 Create Ticket", use_container_width=True):
-            trigger_prompt("I need to create a support ticket.")
 
 
 
@@ -317,7 +378,12 @@ with header_logout_col:
     if st.button("Log out", use_container_width=True):
         st.session_state.access_token = None
         st.session_state.auth_username = None
+        st.session_state.auth_email = None
         st.session_state.messages = []
+        try:
+            cookie_manager.delete(COOKIE_NAME, key="delete_cookie_logout")
+        except KeyError:
+            pass
         st.rerun()
 st.caption(
     "Ask questions about HR policies, IT support, password resets, VPN issues, or ticket status."

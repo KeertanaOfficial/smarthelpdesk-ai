@@ -1,10 +1,10 @@
 # 🤖 SmartHelpDesk AI — Intelligent IT & HR Helpdesk Agent
 
-> A production-grade multi-agent helpdesk assistant built with LangGraph, RAG, and 4-layer guardrails. Handles HR & IT queries, creates support tickets, and tracks status — with measurable quality via RAGAS evaluation. **Deployed live on AWS EC2.**
+> A production-grade multi-agent helpdesk assistant built with LangGraph, RAG, and 4-layer guardrails. Handles HR & IT queries, creates support tickets, and tracks status — with measurable quality via RAGAS evaluation. **Runs on AWS EC2.**
 
 ![Python](https://img.shields.io/badge/python-3.11+-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688) ![LangGraph](https://img.shields.io/badge/LangGraph-latest-orange) ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Live App:** `http://23.21.203.201:8501`
+**Live App:** https://smarthelpdesk.keertana-nandyala.com
 
 ---
 
@@ -17,7 +17,7 @@
 - 📊 **RAGAS Evaluation** — Faithfulness, relevance, context precision metrics
 - 🎨 **Streamlit Chat UI** — Production-ready frontend
 - 🐳 **Docker Containerized** — Two-container deployment
-- ☁️ **Deployed on AWS EC2** — Live on t2.medium with Elastic IP
+- ☁️ **Deployed on AWS EC2** — Two containers on one instance with an Elastic IP
 
 ---
 
@@ -240,84 +240,30 @@ print('DB ready')
 
 ---
 
-## ☁️ AWS Deployment (Live)
+## ☁️ AWS Deployment
 
-The app is deployed on AWS EC2 and accessible at:
-- **Frontend:** `http://23.21.203.201:8501`
-- **Backend:** `http://23.21.203.201:8000`
+AWS settings (account ID, region, CLI profile, ECR repository) live in `.env`; access keys stay in `~/.aws`. Run `.\scripts\deploy.ps1` to build and push the image to ECR, then follow [AWS_MIGRATION_STEPS.md](AWS_MIGRATION_STEPS.md).
+
+Once deployed, the app is accessible at:
+- **Frontend:** https://smarthelpdesk.keertana-nandyala.com
+- **Backend:** port 8000, not exposed publicly (the UI reaches it inside Docker)
 
 ### AWS Infrastructure
 
 | Component | Details |
 |-----------|---------|
-| Instance | t2.medium (4GB RAM — required for two ML containers) |
+| Instance | m7i-flex.large, c7i-flex.large or t2.medium (at least 4GB RAM for two ML containers) |
 | OS | Amazon Linux 2023 |
 | Storage | 30GB EBS (expanded from default 8GB) |
-| Elastic IP | 23.21.203.201 (static — doesn't change on restart) |
-| Security Group | Ports 22, 8000, 8501 open |
+| Elastic IP | 3.149.224.89 (static — doesn't change on restart) |
+| Security Group | Ports 80 and 443 open; the app ports stay private |
 | IAM Role | EC2-SSM-Role with AmazonSSMManagedInstanceCore |
 
 ### AWS Setup Steps
 
-#### 1. Launch EC2 Instance
-1. AMI: Amazon Linux 2023
-2. Instance type: **t2.medium** (do not use t2.micro — insufficient RAM)
-3. Storage: **30GB** (default 8GB fills up with Docker image)
-4. Security group inbound rules:
-   - Port 22 (SSH) — your IP or 0.0.0.0/0 for dev
-   - Port 8000 (Backend) — 0.0.0.0/0
-   - Port 8501 (Frontend) — 0.0.0.0/0
+See [AWS_MIGRATION_STEPS.md](AWS_MIGRATION_STEPS.md) for the full setup: ECR, EC2, HTTPS, updates and admin access.
 
-#### 2. Assign Elastic IP
-```
-EC2 → Elastic IPs → Allocate → Associate to instance
-```
-This gives a static IP that never changes on restart.
-
-#### 3. Create IAM Role for SSM
-```
-IAM → Roles → Create Role → EC2 service
-Add policies:
-  - AmazonSSMManagedInstanceCore
-  - AmazonEC2RoleforSSM
-  - AmazonSSMManagedEC2InstanceDefaultPolicy
-  - AmazonS3FullAccess (for S3 file transfers)
-```
-Attach to instance: `EC2 → Actions → Security → Modify IAM Role`
-
-#### 4. Expand EBS Volume (if using default 8GB)
-```
-EC2 → Volumes → Modify Volume → 30GB
-```
-Then on the instance:
-```bash
-sudo growpart /dev/xvda 1
-sudo xfs_growfs /
-df -h  # Verify
-```
-
-#### 5. Deploy Containers via SSM Run Command
-```
-Systems Manager → Run Command → AWS-RunShellScript
-Select instance manually → paste command → Run
-```
-
-```bash
-docker pull keertanadocker/smarthelpdesk-copilot:latest
-
-docker run -d --name smarthelpdesk --restart always -p 8000:8000 \
-  -e OPENAI_API_KEY=your-key \
-  -e MODEL_NAME=gpt-4o-mini \
-  -e CHROMA_PERSIST_DIR=data/chroma \
-  -e TICKET_BACKEND=mock \
-  -e APP_ENV=dev \
-  keertanadocker/smarthelpdesk-copilot:latest
-
-docker run -d --name smarthelpdesk-ui --restart always -p 8501:8501 \
-  --link smarthelpdesk \
-  keertanadocker/smarthelpdesk-copilot:latest \
-  streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0
-```
+**Moving to another AWS account?** Follow the checklist in [SWITCH_AWS_ACCOUNT.md](SWITCH_AWS_ACCOUNT.md).
 
 ---
 
@@ -559,7 +505,7 @@ docker system prune -af && docker volume prune -f
 
 # Or expand EBS volume in AWS Console → Volumes → Modify Volume → 30GB
 # Then on instance:
-sudo growpart /dev/xvda 1
+sudo growpart /dev/xvda 1   # on m7i-flex/c7i-flex: sudo growpart /dev/nvme0n1 1
 sudo xfs_growfs /
 ```
 
@@ -605,7 +551,7 @@ chmod 600 ~/.ssh/authorized_keys
 **SSM Session Manager shows no instances / "Undeliverable"**
 - The EC2 instance needs an IAM role with SSM permissions attached
 - Also occurs when instance is out of memory (SSM agent crashes on t2.micro)
-- Fix: attach IAM role + upgrade to t2.medium
+- Fix: attach IAM role + upgrade to an instance with at least 4GB RAM
 - After attaching role, reboot the instance and wait 2–3 minutes
 
 **SCP hangs indefinitely**

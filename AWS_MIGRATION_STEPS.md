@@ -49,16 +49,19 @@ Known but not fixed (call these out if you hit them):
    https://awscli.amazonaws.com/AWSCLIV2.msi
 3. Configure it with your new credentials:
    ```
-   aws configure
+   aws configure --profile smarthelpdesk
    ```
-   Enter Access Key ID, Secret Access Key, a region (e.g. `us-east-1`), and
-   output format `json`.
+   Enter Access Key ID, Secret Access Key, the same region as
+   `AWS_REGION` in `.env` (`us-east-2`), and output format `json`. Use an IAM
+   user's key, never a root key. The user needs
+   `AmazonEC2ContainerRegistryFullAccess`.
 4. Create a local `.env` (used only for local testing, never baked into the
    image):
    ```
    copy .env.example .env
    ```
-   Fill in `OPENAI_API_KEY=` with your real key. Leave `TICKET_BACKEND=db`.
+   Fill in `OPENAI_API_KEY=` and `AWS_ACCOUNT_ID=` (12 digits, no dashes).
+   Leave `TICKET_BACKEND=db`. Never put AWS access keys in this file.
 
 ## Phase 2 — Build and test the image locally
 
@@ -87,20 +90,17 @@ docker rm -f smarthelpdesk smarthelpdesk-ui
 
 ## Phase 3 — Push the image to Amazon ECR
 
+AWS settings come from `.env`. First confirm you are on the right account,
+then build and push:
+
 ```powershell
-# Create the repository (one-time)
-aws ecr create-repository --repository-name smarthelpdesk-copilot --region us-east-1
-
-# Get your AWS account ID
-aws sts get-caller-identity --query Account --output text
-
-# Log Docker in to ECR (replace ACCOUNT_ID and region as needed)
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com
-
-# Tag and push
-docker tag smarthelpdesk-copilot ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/smarthelpdesk-copilot:latest
-docker push ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/smarthelpdesk-copilot:latest
+.\scripts\deploy.ps1 -CheckOnly
+.\scripts\deploy.ps1
 ```
+
+The script stops if the CLI profile does not match `AWS_ACCOUNT_ID`, and
+creates the ECR repository the first time. If Windows blocks it, run
+`powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1`.
 
 (If you'd rather use Docker Hub exactly as in `DEPLOYMENT_GUIDE.md` Section
 2, that still works fine now that no secrets are baked into the image —
@@ -108,94 +108,100 @@ just skip this phase and follow that section instead.)
 
 ## Phase 4 — Launch the EC2 instance
 
-Same as `DEPLOYMENT_GUIDE.md` Section 3, with one addition to the IAM role:
-
-1. **EC2 → Launch Instance**
+1. **IAM → Roles → Create role** (AWS service → EC2), named `EC2-SSM-Role`:
+   - `AmazonSSMManagedInstanceCore` (browser terminal)
+   - `AmazonEC2ContainerRegistryReadOnly` (pull the image)
+2. **EC2 → Launch instance**
    - Name: `smarthelpdesk-ai`
-   - AMI: Amazon Linux 2023
-   - Instance type: `t2.medium` (4GB RAM — two containers need it; `t2.micro`
-     caused SSM/memory issues before, per Issue 11)
-   - Key pair: create new, download the `.pem`, save it securely
-   - Security group inbound rules:
-     - SSH (22) — Source: My IP
-     - Custom TCP 8000 — Source: 0.0.0.0/0
-     - Custom TCP 8501 — Source: 0.0.0.0/0
-   - Storage: 30GB (default 8GB isn't enough — Issue 7)
-2. **Elastic IP**: EC2 → Elastic IPs → Allocate → Associate to the instance
-   (keeps the IP stable across restarts — Issue 5).
-3. **IAM Role** — create one for the instance with:
-   - `AmazonSSMManagedInstanceCore`
-   - `AmazonEC2RoleforSSM`
-   - `AmazonSSMManagedEC2InstanceDefaultPolicy`
-   - `AmazonEC2ContainerRegistryReadOnly` (new — needed to pull from ECR;
-     skip this one if you used Docker Hub instead)
-   - Attach the role to the instance, then reboot it for the role to apply.
+   - Region: the same as `AWS_REGION` in `.env`
+   - AMI: Amazon Linux 2023, 64-bit (x86)
+   - Instance type: `m7i-flex.large` (8GB) or `c7i-flex.large` (4GB) if marked
+     free tier eligible, otherwise `t2.medium` (4GB). `t2.micro` is too small.
+   - Key pair: proceed without one (Session Manager is used instead)
+   - Inbound rules: HTTP 80 and HTTPS 443 from anywhere. Nothing else: the
+     app's own ports (8000 and 8501) stay private.
+   - Storage: 30GB gp3
+   - Advanced details → IAM instance profile: `EC2-SSM-Role`
+   - Advanced details → User data:
+     ```
+     #!/bin/bash
+     dnf install -y docker
+     systemctl enable --now docker
+     ```
+3. **EC2 → Elastic IPs**: allocate one and associate it with the instance.
+4. **DNS**: point the domain's `A` record at the Elastic IP.
 
 ## Phase 5 — Connect and deploy
 
-```bash
-ssh -i "path\to\your-key.pem" ec2-user@YOUR_ELASTIC_IP
-```
-(If SSH times out or is denied, see Issues 1–4 in `DEPLOYMENT_GUIDE.md` —
-SSM Session Manager is the fallback.)
+Connect with **EC2 → Connect → Session Manager**. The commands below run there.
 
-On the instance:
+Save the app settings. The key is typed at a prompt, so it is not kept in the
+shell history:
+
 ```bash
-sudo yum update -y
-sudo yum install -y docker
-sudo systemctl start docker
-sudo systemctl enable docker
-sudo usermod -aG docker ec2-user
-exit   # re-login for the group change to take effect
+sudo bash -c 'read -rsp "OpenAI key: " K; umask 077; printf "OPENAI_API_KEY=%s\nMODEL_NAME=gpt-4o-mini\nCHROMA_PERSIST_DIR=data/chroma\nTICKET_BACKEND=db\nAPP_ENV=production\nADMIN_USERNAMES=\n" "$K" > /root/smarthelpdesk.env; echo; echo saved'
 ```
 
-Log back in, then pull and run (Amazon Linux 2023 has the AWS CLI
-preinstalled, so ECR login works out of the box given the IAM role above):
+Set these in every new session (same values as your local `.env`):
 
 ```bash
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com
+export AWS_REGION=us-east-2
+export AWS_ACCOUNT_ID=your-12-digit-account-id
+export REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+export IMAGE="$REGISTRY/smarthelpdesk-copilot:latest"
+export DOMAIN=smarthelpdesk.keertana-nandyala.com
+```
 
-docker pull ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/smarthelpdesk-copilot:latest
+Download and start the app:
 
-docker run -d --name smarthelpdesk --restart always -p 8000:8000 \
-  -e OPENAI_API_KEY=your-real-key \
-  -e MODEL_NAME=gpt-4o-mini \
-  -e CHROMA_PERSIST_DIR=data/chroma \
-  -e TICKET_BACKEND=db \
-  -e APP_ENV=production \
-  ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/smarthelpdesk-copilot:latest
+```bash
+aws ecr get-login-password --region "$AWS_REGION" | sudo docker login --username AWS --password-stdin "$REGISTRY"
+sudo docker pull "$IMAGE"
+sudo docker network create shd
 
-docker run -d --name smarthelpdesk-ui --restart always -p 8501:8501 \
-  --link smarthelpdesk \
-  -e API_URL=http://smarthelpdesk:8000 \
-  ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/smarthelpdesk-copilot:latest \
+sudo docker run -d --name smarthelpdesk --restart always --network shd \
+  -v shd-data:/app/data --env-file /root/smarthelpdesk.env "$IMAGE"
+
+sudo docker run -d --name smarthelpdesk-ui --restart always --network shd \
+  -e API_URL=http://smarthelpdesk:8000 "$IMAGE" \
   streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0
+
+sudo docker run -d --name caddy --restart always --network shd \
+  -p 80:80 -p 443:443 -v caddy-data:/data caddy:2 \
+  caddy reverse-proxy --from "$DOMAIN" --to smarthelpdesk-ui:8501
 ```
 
-Initialize the database (Issue 10):
-```bash
-docker exec smarthelpdesk python -c "
-from app.db.models import Base
-from sqlalchemy import create_engine
-engine = create_engine('sqlite:///data/app.db')
-Base.metadata.create_all(engine)
-print('DB ready')
-"
-```
+- Tickets, accounts and the knowledge base live in the `shd-data` volume, so
+  they survive replacing the container. Because the volume covers all of
+  `/app/data`, knowledge base files changed in a newer image do not replace
+  the ones already in it.
+- The database tables are created automatically at startup.
+- Caddy gets and renews the HTTPS certificate itself. This works only once the
+  domain points at this server and ports 80 and 443 are open.
+
+### Deploying a new version
+
+Run `.\scripts\deploy.ps1` on your computer. Then on the server, set the
+variables above, log in and pull again, remove the two app containers with
+`sudo docker rm -f smarthelpdesk smarthelpdesk-ui`, and repeat their two
+`docker run` commands. Leave `caddy` and the volumes alone.
+
+### Admin access
+
+`/admin` pages are limited to usernames in `ADMIN_USERNAMES`
+(comma-separated); nobody is an admin when it is empty. **Register the account
+in the app first**, because sign-up is open and anyone could claim an unused
+name. Then edit `/root/smarthelpdesk.env` and recreate the `smarthelpdesk`
+container (a restart does not reload the file).
 
 ## Phase 6 — Verify
 
 ```bash
-docker ps
-curl http://localhost:8000/health
-```
-Then from your own machine:
-```
-Backend:  http://YOUR_ELASTIC_IP:8000
-Frontend: http://YOUR_ELASTIC_IP:8501
+sudo docker ps
+sudo docker exec smarthelpdesk python -c "import urllib.request as u; print(u.urlopen('http://localhost:8000/health').read())"
 ```
 
-If anything misbehaves, `DEPLOYMENT_GUIDE.md` Part 2 already has fixes for
-the 13 issues you hit last time (container name conflicts, disk space,
-volume mounts wiping the DB, etc.) — worth a skim before debugging from
-scratch.
+Then open `https://smarthelpdesk.keertana-nandyala.com`, sign up, ask a
+question and create a ticket. If HTTPS fails, check `sudo docker logs caddy`.
+
+`DEPLOYMENT_GUIDE.md` Part 2 covers problems from the earlier deployment.

@@ -33,7 +33,8 @@ st.set_page_config(
 # /admin/* endpoints require a bearer token (see app/core/security.py),
 # so this standalone dashboard needs its own lightweight login, same
 # backend as the main chat UI. Admins log in with the same
-# username/password created via /auth/register.
+# username/password created via /auth/register, and their usernames
+# must be listed in the backend's ADMIN_USERNAMES setting.
 # ============================================================
 
 if "access_token" not in st.session_state:
@@ -78,6 +79,9 @@ def _auth_headers():
 def fetch_json(url):
     try:
         response = requests.get(url, headers=_auth_headers(), timeout=30)
+        if response.status_code == 403:
+            st.error("This account is not an admin. Add its username to ADMIN_USERNAMES.")
+            return None
         response.raise_for_status()
         return response.json()
     except Exception as e:
